@@ -466,7 +466,7 @@ def write_additional_cfg_props(cfg_props, f):
                 f.write("\n")
 
 
-def write_cfg_mesh(f, filepath, context, obj, obj_export_paths=None):
+def write_cfg_mesh(f, filepath, context, obj, obj_export_paths=None, texture_alphas=None):
     if obj_export_paths and obj.name in obj_export_paths:
         export_path = obj_export_paths[obj.name]
     elif "export_path" in obj:
@@ -481,7 +481,7 @@ def write_cfg_mesh(f, filepath, context, obj, obj_export_paths=None):
     write_additional_cfg_props(obj.data, f)
 
     # Materials
-    write_cfg_materials(f, obj)
+    write_cfg_materials(f, obj, texture_alphas=texture_alphas)
 
 
 def col_float_to_int(col):
@@ -577,18 +577,19 @@ def write_cfg_light(f, filepath, context, obj):
     write_additional_cfg_props(obj.data, f)
 
 
-def write_cfg_materials(f, obj):
+def write_cfg_materials(f, obj, texture_alphas=None):
     for i, mat_blender in enumerate(obj.data.materials):
         mat = o3d_node_shader_utils.PrincipledBSDFWrapper(mat_blender, is_readonly=True)
         if mat.base_color_texture is not None and mat.base_color_texture.image is not None:
+            base_tex_name = os.path.basename(mat.base_color_texture.image.filepath)
             f.write("----------\n")
             if "type" in mat_blender and mat_blender["type"] == "[matl_change]":
                 f.write("[matl_change]\n{0}\n{1}\n{2}\n\n".format(
-                    os.path.basename(mat.base_color_texture.image.filepath),
+                    base_tex_name,
                     i,
                     mat_blender["change_var"]))
             else:
-                f.write("[matl]\n{0}\n{1}\n\n".format(os.path.basename(mat.base_color_texture.image.filepath), i))
+                f.write("[matl]\n{0}\n{1}\n\n".format(base_tex_name, i))
 
             transmap = False
             alpha_mode = 0
@@ -629,6 +630,9 @@ def write_cfg_materials(f, obj):
                 if mat.emission_color_texture is not None and mat.emission_color_texture.image is not None:
                     emission_tex = os.path.basename(mat.emission_color_texture.image.filepath)
 
+            if texture_alphas is not None and base_tex_name in texture_alphas:
+                alpha_mode = texture_alphas[base_tex_name]
+
             if alpha_mode > 0:
                 f.write("[matl_alpha]\n{0}\n\n".format(alpha_mode))
 
@@ -660,10 +664,10 @@ def write_cfg_materials(f, obj):
             write_additional_cfg_props(mat_blender, f)
 
 
-def write_cfg_object(context, f, filepath, obj, obj_export_paths=None):
+def write_cfg_object(context, f, filepath, obj, obj_export_paths=None, texture_alphas=None):
     o_type = obj.type
     if o_type == "MESH":
-        write_cfg_mesh(f, filepath, context, obj, obj_export_paths=obj_export_paths)
+        write_cfg_mesh(f, filepath, context, obj, obj_export_paths=obj_export_paths, texture_alphas=texture_alphas)
     elif o_type == "LIGHT":
         write_cfg_light(f, filepath, context, obj)
     elif o_type == "LAMP":
@@ -770,7 +774,8 @@ def write_cfg(filepath, objs, context, selection_only, sco_options=None, obj_exp
                             continue
 
                 # log("Exporting {0}...".format(obj.name))
-                write_cfg_object(context, f, filepath, obj, obj_export_paths=obj_export_paths)
+                write_cfg_object(context, f, filepath, obj, obj_export_paths=obj_export_paths,
+                                 texture_alphas=sco_options.get("texture_alphas") if sco_options else None)
 
             for lod in lods:
                 f.write("\n###############################################################\n"

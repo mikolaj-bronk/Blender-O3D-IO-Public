@@ -200,6 +200,70 @@ def _save_export_settings(data):
         log("Failed to save export settings: {0}".format(e))
 
 
+class OMSITextureAlphaItem(bpy.types.PropertyGroup):
+    texture_name = StringProperty(name="Texture", default="")
+    alpha_mode = EnumProperty(
+        name="Alpha",
+        items=[
+            ('0', "0 (None)", "No [matl_alpha] tag"),
+            ('1', "1 (Clip)", "Write [matl_alpha] 1"),
+            ('2', "2 (Blend)", "Write [matl_alpha] 2"),
+        ],
+        default='0',
+    )
+
+
+def _populate_texture_alphas(op, context):
+    import os
+    from .o3d_io import o3d_node_shader_utils
+
+    existing = {item.texture_name: item.alpha_mode for item in op.sco_texture_alphas}
+    op.sco_texture_alphas.clear()
+
+    obs = context.selected_objects if op.use_selection else context.scene.objects
+    seen = set()
+    for ob in obs:
+        if "skip_export" in ob or ob.type != 'MESH' or ob.data is None:
+            continue
+        for mat_blender in ob.data.materials:
+            if mat_blender is None:
+                continue
+            mat = o3d_node_shader_utils.PrincipledBSDFWrapper(mat_blender, is_readonly=True)
+            if mat.base_color_texture is None or mat.base_color_texture.image is None:
+                continue
+            tex_name = os.path.basename(mat.base_color_texture.image.filepath)
+            if not tex_name or tex_name in seen:
+                continue
+            seen.add(tex_name)
+
+            if tex_name in existing:
+                default_mode = existing[tex_name]
+            elif mat.alpha_texture is not None and mat.alpha_texture.image is not None:
+                default_mode = '1' if getattr(mat_blender, "blend_method", "") == "CLIP" else '2'
+            else:
+                default_mode = '0'
+
+            item = op.sco_texture_alphas.add()
+            item.name = tex_name
+            item.texture_name = tex_name
+            item.alpha_mode = default_mode
+
+
+class ExportRefreshTextureAlphas(bpy.types.Operator):
+    """Refresh the list of textures from exported objects"""
+    bl_idname = "export_scene.omsi_refresh_texture_alphas"
+    bl_label = "Refresh Textures"
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        op = getattr(context, "active_operator", None)
+        if op is None and context.space_data is not None:
+            op = getattr(context.space_data, "active_operator", None)
+        if op is not None and hasattr(op, "sco_texture_alphas"):
+            _populate_texture_alphas(op, context)
+        return {'FINISHED'}
+
+
 class OMSIGroupLine(bpy.types.PropertyGroup):
     value = StringProperty(name="Group", default="")
 
@@ -309,6 +373,11 @@ class ExportModelCFG(bpy.types.Operator, ExportHelper):
         name="Groups",
         description="Lines written under [groups] in the .sco file",
     )
+    sco_texture_alphas = CollectionProperty(
+        type=OMSITextureAlphaItem,
+        name="Texture Alphas",
+        description="Per-texture [matl_alpha] override for the .sco file",
+    )
 
     def invoke(self, context, event):
         settings = _load_export_settings()
@@ -341,6 +410,9 @@ class ExportModelCFG(bpy.types.Operator, ExportHelper):
             item = self.sco_groups.add()
             item.value = ""
 
+        self.sco_texture_alphas.clear()
+        _populate_texture_alphas(self, context)
+
         return ExportHelper.invoke(self, context, event)
 
     def execute(self, context):
@@ -366,12 +438,18 @@ class ExportModelCFG(bpy.types.Operator, ExportHelper):
 
         sco_options = None
         if self.export_format == 'SCO':
+            texture_alphas = {
+                item.texture_name: int(item.alpha_mode)
+                for item in self.sco_texture_alphas
+                if item.texture_name
+            }
             sco_options = {
                 "o3d_name": self.sco_o3d_name.strip(),
                 "friendly_name": self.sco_friendly_name.strip(),
                 "fixed": self.sco_fixed,
                 "complexity": self.sco_complexity,
                 "groups": group_lines,
+                "texture_alphas": texture_alphas,
             }
 
         global_matrix = Matrix.Scale(self.global_scale, 4)
@@ -414,6 +492,18 @@ class ExportModelCFG(bpy.types.Operator, ExportHelper):
                 row.prop(item, "value", text="")
                 rm = row.operator(ExportRemoveGroupLine.bl_idname, text="", icon='REMOVE')
                 rm.index = i
+
+            alpha_box = box.box()
+            alpha_header = alpha_box.row(align=True)
+            alpha_header.label(text="Texture Alpha ([matl_alpha])")
+            alpha_header.operator(ExportRefreshTextureAlphas.bl_idname, text="", icon='FILE_REFRESH')
+            if len(self.sco_texture_alphas) == 0:
+                alpha_box.label(text="No textures found")
+            else:
+                for item in self.sco_texture_alphas:
+                    row = alpha_box.row(align=True)
+                    row.label(text=item.texture_name)
+                    row.prop(item, "alpha_mode", text="")
 
 
 class ImportOMSITile(bpy.types.Operator, ImportHelper):
@@ -516,8 +606,10 @@ def menu_func_import_tile(self, context):
 
 classes = [
     OMSIGroupLine,
+    OMSITextureAlphaItem,
     ExportAddGroupLine,
     ExportRemoveGroupLine,
+    ExportRefreshTextureAlphas,
     ImportModelCFG,
     ExportModelCFG,
     ImportOMSITile
