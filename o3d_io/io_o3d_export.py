@@ -3,6 +3,7 @@
 # ==============================================================================
 
 import os
+import shutil
 import time
 
 import numpy as np
@@ -169,7 +170,53 @@ def export_mesh(filepath, context, blender_obj, mesh, transform_matrix, material
                               invert_triangle_winding=True)
 
 
-def do_export(filepath, context, global_matrix, use_selection, o3d_version, export_custom_normals=True):
+def copy_object_textures(obs, texture_dir):
+    os.makedirs(texture_dir, exist_ok=True)
+    copied = set()
+    for ob in obs:
+        if "skip_export" in ob or ob.type != 'MESH':
+            continue
+        for slot in ob.material_slots:
+            mat = slot.material
+            if mat is None or not getattr(mat, "node_tree", None):
+                continue
+            for node in mat.node_tree.nodes:
+                if node.bl_idname != 'ShaderNodeTexImage' or node.image is None:
+                    continue
+                img = node.image
+                if img.name in copied:
+                    continue
+                copied.add(img.name)
+
+                if img.filepath:
+                    src = bpy.path.abspath(img.filepath)
+                    filename = os.path.basename(src)
+                else:
+                    src = ""
+                    filename = img.name
+
+                if not filename:
+                    continue
+
+                dst = os.path.join(texture_dir, filename)
+                if src and os.path.isfile(src):
+                    if os.path.abspath(src) != os.path.abspath(dst):
+                        try:
+                            shutil.copy2(src, dst)
+                            log("Copied texture: {0}".format(filename))
+                        except Exception as e:
+                            log("WARNING: Failed to copy texture {0}: {1}".format(src, e))
+                elif img.packed_file is not None:
+                    try:
+                        with open(dst, "wb") as tf:
+                            tf.write(img.packed_file.data)
+                        log("Extracted packed texture: {0}".format(filename))
+                    except Exception as e:
+                        log("WARNING: Failed to extract packed texture {0}: {1}".format(filename, e))
+
+
+def do_export(filepath, context, global_matrix, use_selection, o3d_version, export_custom_normals=True,
+              export_format=None, sco_options=None):
     """
     Exports the selected CFG/SCO/O3D file
     :param o3d_version: O3D version to export the file as
@@ -177,6 +224,8 @@ def do_export(filepath, context, global_matrix, use_selection, o3d_version, expo
     :param global_matrix: transformation matrix to apply before export
     :param filepath: the path to the file to import
     :param context: blender context
+    :param export_format: optional 'O3D' or 'SCO' override from export dialog
+    :param sco_options: optional dict with SCO metadata options
     :return: success message
     """
     obj_root = os.path.dirname(filepath)
@@ -197,12 +246,30 @@ def do_export(filepath, context, global_matrix, use_selection, o3d_version, expo
 
     bpy.context.window_manager.progress_begin(0, len(obs))
 
-    single_o3d = False
-    if filepath[-3:] == "o3d":
-        single_o3d = True
+    if export_format is not None:
+        single_o3d = (export_format == 'O3D')
+    else:
+        single_o3d = (filepath[-3:].lower() == "o3d")
+
+    sco_o3d_base = ""
+    if not single_o3d and sco_options and sco_options.get("o3d_name"):
+        sco_o3d_base = sco_options["o3d_name"]
+        if sco_o3d_base.lower().endswith(".o3d"):
+            sco_o3d_base = sco_o3d_base[:-4]
+
+    use_sco_folders = (export_format == 'SCO')
+    model_dir = os.path.join(obj_root, "model") if use_sco_folders else obj_root
+    texture_dir = os.path.join(obj_root, "texture") if use_sco_folders else obj_root
+    if use_sco_folders:
+        os.makedirs(model_dir, exist_ok=True)
+        os.makedirs(texture_dir, exist_ok=True)
+
+    exportable_obs = [ob for ob in obs if "skip_export" not in ob and ob.type == 'MESH']
+    single_sco_mesh = len(exportable_obs) == 1
 
     index = 0
     exported_paths = set()
+    obj_export_paths = {}
     for ob in obs:
         if "skip_export" in ob:
             log("Skipping {0}...".format(ob.name))
@@ -263,7 +330,21 @@ def do_export(filepath, context, global_matrix, use_selection, o3d_version, expo
             me.calc_normals_split()
 
         # Export individual model
-        if "export_path" in ob:
+        if use_sco_folders:
+            if sco_o3d_base:
+                o3d_filename = (sco_o3d_base + ".o3d") if single_sco_mesh else (sco_o3d_base + "-" + ob.name + ".o3d")
+            elif "export_path" in ob:
+                o3d_filename = os.path.basename(ob["export_path"])
+            else:
+                o3d_filename = ob.name + ".o3d"
+            rel_path = os.path.join("model", o3d_filename)
+            path = os.path.join(model_dir, o3d_filename)
+            obj_export_paths[ob.name] = rel_path
+        elif sco_o3d_base:
+            rel_path = (sco_o3d_base + ".o3d") if single_sco_mesh else (sco_o3d_base + "-" + ob.name + ".o3d")
+            path = os.path.join(obj_root, rel_path)
+            obj_export_paths[ob.name] = rel_path
+        elif "export_path" in ob:
             path = os.path.join(obj_root, ob["export_path"])
         else:
             path = os.path.join(obj_root, ob.name + ".o3d")
@@ -282,8 +363,12 @@ def do_export(filepath, context, global_matrix, use_selection, o3d_version, expo
 
         index += 1
 
+    if use_sco_folders:
+        copy_object_textures(obs, texture_dir)
+
     if not single_o3d:
-        cfg_materials = o3d_cfg_parser.write_cfg(filepath, obs, context, use_selection)
+        cfg_materials = o3d_cfg_parser.write_cfg(filepath, obs, context, use_selection,
+                                                 sco_options=sco_options, obj_export_paths=obj_export_paths)
 
     bpy.context.window_manager.progress_end()
     log("Exported {0} models in {1} seconds!".format(len(obs), time.time() - start_time))

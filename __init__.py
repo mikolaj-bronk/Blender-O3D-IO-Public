@@ -46,6 +46,7 @@ from bpy_extras.io_utils import (
 )
 
 from bpy.props import (BoolProperty,
+                       EnumProperty,
                        FloatProperty,
                        StringProperty,
                        CollectionProperty,
@@ -168,10 +169,77 @@ class ImportModelCFG(bpy.types.Operator, ImportHelper):
         return {'FINISHED'}
 
 
+def _export_settings_path():
+    import os
+    config_dir = bpy.utils.user_resource('CONFIG', path='blender_o3d_io', create=True)
+    return os.path.join(config_dir, "export_settings.json")
+
+
+def _load_export_settings():
+    import json
+    import os
+    path = _export_settings_path()
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception as e:
+        log("Failed to load export settings: {0}".format(e))
+        return {}
+
+
+def _save_export_settings(data):
+    import json
+    path = _export_settings_path()
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        log("Failed to save export settings: {0}".format(e))
+
+
+class OMSIGroupLine(bpy.types.PropertyGroup):
+    value = StringProperty(name="Group", default="")
+
+
+class ExportAddGroupLine(bpy.types.Operator):
+    """Add a line to the SCO [groups] list"""
+    bl_idname = "export_scene.omsi_add_group_line"
+    bl_label = "Add Group Line"
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        op = getattr(context, "active_operator", None)
+        if op is None and context.space_data is not None:
+            op = getattr(context.space_data, "active_operator", None)
+        if op is not None and hasattr(op, "sco_groups"):
+            op.sco_groups.add()
+        return {'FINISHED'}
+
+
+class ExportRemoveGroupLine(bpy.types.Operator):
+    """Remove a line from the SCO [groups] list"""
+    bl_idname = "export_scene.omsi_remove_group_line"
+    bl_label = "Remove Group Line"
+    bl_options = {'INTERNAL'}
+
+    index = IntProperty(default=0)
+
+    def execute(self, context):
+        op = getattr(context, "active_operator", None)
+        if op is None and context.space_data is not None:
+            op = getattr(context.space_data, "active_operator", None)
+        if op is not None and hasattr(op, "sco_groups") and 0 <= self.index < len(op.sco_groups):
+            op.sco_groups.remove(self.index)
+        return {'FINISHED'}
+
+
 #if not (bpy.app.version[0] < 3 and bpy.app.version[1] < 80):
 #    @orientation_helper(axis_forward='Y', axis_up='Z')
 class ExportModelCFG(bpy.types.Operator, ExportHelper):
-    """Imports an OMSI model file from a CFG, SCO, or O3D file"""
+    """Exports an OMSI model file as an O3D or SCO file"""
     bl_idname = "export_scene.omsi_model_cfg"
     bl_label = "Export OMSI Model.cfg"
 
@@ -181,6 +249,15 @@ class ExportModelCFG(bpy.types.Operator, ExportHelper):
     filter_glob = StringProperty(
         default="*.cfg;*.sco;*.o3d",
         options={'HIDDEN'},
+    )
+    export_format = EnumProperty(
+        name="Format",
+        description="Choose whether to export as O3D or SCO",
+        items=[
+            ('O3D', "o3d", "Standard O3D export"),
+            ('SCO', "sco", "Export SCO file with metadata and O3D mesh"),
+        ],
+        default='O3D',
     )
     export_custom_normals = BoolProperty(
         name="Export custom normals",
@@ -205,26 +282,138 @@ class ExportModelCFG(bpy.types.Operator, ExportHelper):
         max=7,
         default=7,
     )
+    sco_o3d_name = StringProperty(
+        name="O3D Name",
+        description="Name of the exported .o3d file (leave blank to use default name)",
+        default="",
+    )
+    sco_friendly_name = StringProperty(
+        name="Friendly Name",
+        description="Value for [friendlyname] in the .sco file (leave blank to use file name)",
+        default="",
+    )
+    sco_fixed = BoolProperty(
+        name="Fixed",
+        description="Add the [fixed] tag to the .sco file",
+        default=False,
+    )
+    sco_complexity = IntProperty(
+        name="Complexity",
+        description="Value for [complexity] in the .sco file (0-4)",
+        min=0,
+        max=4,
+        default=0,
+    )
+    sco_groups = CollectionProperty(
+        type=OMSIGroupLine,
+        name="Groups",
+        description="Lines written under [groups] in the .sco file",
+    )
+
+    def invoke(self, context, event):
+        settings = _load_export_settings()
+        if "export_format" in settings and settings["export_format"] in ('O3D', 'SCO'):
+            self.export_format = settings["export_format"]
+        if "use_selection" in settings:
+            self.use_selection = bool(settings["use_selection"])
+        if "export_custom_normals" in settings:
+            self.export_custom_normals = bool(settings["export_custom_normals"])
+        if "global_scale" in settings:
+            self.global_scale = float(settings["global_scale"])
+        if "o3d_version" in settings:
+            self.o3d_version = int(settings["o3d_version"])
+        if "sco_fixed" in settings:
+            self.sco_fixed = bool(settings["sco_fixed"])
+        if "sco_complexity" in settings:
+            self.sco_complexity = int(settings["sco_complexity"])
+
+        # Never persist o3d_name or friendly_name across sessions
+        self.sco_o3d_name = ""
+        self.sco_friendly_name = ""
+
+        saved_groups = settings.get("sco_groups")
+        if isinstance(saved_groups, list):
+            self.sco_groups.clear()
+            for line in saved_groups:
+                item = self.sco_groups.add()
+                item.value = str(line)
+        if len(self.sco_groups) == 0:
+            item = self.sco_groups.add()
+            item.value = ""
+
+        return ExportHelper.invoke(self, context, event)
 
     def execute(self, context):
+        import os
+
         context.window.cursor_set('WAIT')
 
+        group_lines = [g.value for g in self.sco_groups if g.value.strip() != ""]
+        _save_export_settings({
+            "export_format": self.export_format,
+            "use_selection": self.use_selection,
+            "export_custom_normals": self.export_custom_normals,
+            "global_scale": self.global_scale,
+            "o3d_version": self.o3d_version,
+            "sco_fixed": self.sco_fixed,
+            "sco_complexity": self.sco_complexity,
+            "sco_groups": group_lines,
+        })
+
+        target_ext = ".sco" if self.export_format == 'SCO' else ".o3d"
+        base, ext = os.path.splitext(self.filepath)
+        filepath = base + target_ext if ext.lower() != target_ext else self.filepath
+
+        sco_options = None
+        if self.export_format == 'SCO':
+            sco_options = {
+                "o3d_name": self.sco_o3d_name.strip(),
+                "friendly_name": self.sco_friendly_name.strip(),
+                "fixed": self.sco_fixed,
+                "complexity": self.sco_complexity,
+                "groups": group_lines,
+            }
+
         global_matrix = Matrix.Scale(self.global_scale, 4)
-        io_o3d_export.do_export(self.filepath, context, global_matrix, self.use_selection, self.o3d_version,
-                                self.export_custom_normals)
+        io_o3d_export.do_export(filepath, context, global_matrix, self.use_selection, self.o3d_version,
+                                self.export_custom_normals, export_format=self.export_format,
+                                sco_options=sco_options)
 
         context.window.cursor_set('DEFAULT')
 
         return {'FINISHED'}
 
-    #def draw(self, context):
-    #    layout = self.layout
-    #    layout.use_property_split = True
-    #    layout.use_property_decorate = False
-    #    sfile = context.space_data
-    #    operator = sfile.active_operator
-    #    # col = layout.column(heading="Format")
-    #    # col.prop(operator, "use_ascii")
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = False
+
+        row = layout.row(align=True)
+        row.prop(self, "export_format", expand=True)
+
+        layout.separator()
+        layout.prop(self, "use_selection")
+        layout.prop(self, "export_custom_normals")
+        layout.prop(self, "global_scale")
+        layout.prop(self, "o3d_version")
+
+        if self.export_format == 'SCO':
+            layout.separator()
+            box = layout.box()
+            box.label(text="SCO Options")
+            box.prop(self, "sco_o3d_name")
+            box.prop(self, "sco_friendly_name")
+            box.prop(self, "sco_fixed")
+            box.prop(self, "sco_complexity")
+
+            groups_box = box.box()
+            header = groups_box.row(align=True)
+            header.label(text="Groups")
+            header.operator(ExportAddGroupLine.bl_idname, text="", icon='ADD')
+            for i, item in enumerate(self.sco_groups):
+                row = groups_box.row(align=True)
+                row.prop(item, "value", text="")
+                rm = row.operator(ExportRemoveGroupLine.bl_idname, text="", icon='REMOVE')
+                rm.index = i
 
 
 class ImportOMSITile(bpy.types.Operator, ImportHelper):
@@ -326,6 +515,9 @@ def menu_func_import_tile(self, context):
 
 
 classes = [
+    OMSIGroupLine,
+    ExportAddGroupLine,
+    ExportRemoveGroupLine,
     ImportModelCFG,
     ExportModelCFG,
     ImportOMSITile
