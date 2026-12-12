@@ -1,5 +1,12 @@
 # Blender-O3D-IO
+Author: Thomas Mathieson - https://github.com/space928
+Fork: mmiki26
 
+## Changes in my fork:
+- added support for Blender 5.3
+- added sco file export form 
+
+## Original Readme:
 [En Français](README-FR.md) (Merci a [@boingtheboeing](https://github.com/boingtheboeing) pour la traduction)
 
 A plugin supporting blender 2.79-3.x for importing and exporting OMSI .sco, .cfg, and .o3d files.
