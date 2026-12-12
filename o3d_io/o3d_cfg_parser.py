@@ -66,7 +66,7 @@ def read_generic_cfg_file(cfg_path):
 
 
 def read_cfg(filepath, override_text_encoding):
-    """
+    r"""
     Reads the CFG file for a mesh and parses relevant information such as materials.
 
     The `cfg_data` dictionary returned is of the following form:

@@ -498,8 +498,10 @@ def generate_materials(mesh, sli_path, matls):
             pass
         else:
             mat_blender.use_backface_culling = True
-            mat_blender.blend_method = "HASHED"
-            mat_blender.shadow_method = "HASHED"
+            if hasattr(mat_blender, "blend_method"):
+                mat_blender.blend_method = "HASHED"
+            if hasattr(mat_blender, "shadow_method"):
+                mat_blender.shadow_method = "HASHED"
 
         mesh.materials.append(mat_blender)
 

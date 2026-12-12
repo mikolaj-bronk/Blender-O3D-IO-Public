@@ -281,33 +281,57 @@ class PrincipledBSDFWrapper(ShaderWrapper):
 
     base_color_texture = property(base_color_texture_get)
 
+    def _get_bsdf_input(self, *names):
+        for name in names:
+            if name in self.node_principled_bsdf.inputs:
+                return self.node_principled_bsdf.inputs[name]
+        return None
+
     # --------------------------------------------------------------------
     # Specular.
 
     def specular_get(self):
         if not self.use_nodes or self.node_principled_bsdf is None:
             return self.material.specular_intensity
-        return self.node_principled_bsdf.inputs["Specular"].default_value
+        sock = self._get_bsdf_input("Specular IOR Level", "Specular")
+        return sock.default_value if sock is not None else 0.5
 
     @_set_check
     def specular_set(self, value):
         value = values_clamp(value, 0.0, 1.0)
         self.material.specular_intensity = value
         if self.use_nodes and self.node_principled_bsdf is not None:
-            self.node_principled_bsdf.inputs["Specular"].default_value = value
+            sock = self._get_bsdf_input("Specular IOR Level", "Specular")
+            if sock is not None:
+                sock.default_value = value
 
     specular = property(specular_get, specular_set)
 
     def specular_tint_get(self):
         if not self.use_nodes or self.node_principled_bsdf is None:
             return 0.0
-        return self.node_principled_bsdf.inputs["Specular Tint"].default_value
+        sock = self._get_bsdf_input("Specular Tint")
+        if sock is None:
+            return 0.0
+        if sock.type == 'RGBA':
+            return rgba_to_rgb(sock.default_value)
+        return sock.default_value
 
     @_set_check
     def specular_tint_set(self, value):
-        value = values_clamp(value, 0.0, 1.0)
         if self.use_nodes and self.node_principled_bsdf is not None:
-            self.node_principled_bsdf.inputs["Specular Tint"].default_value = value
+            sock = self._get_bsdf_input("Specular Tint")
+            if sock is None:
+                return
+            if sock.type == 'RGBA':
+                if hasattr(value, "__iter__"):
+                    color = values_clamp(value, 0.0, 1.0)
+                    sock.default_value = list(color[:3]) + [color[3] if len(color) > 3 else 1.0]
+                else:
+                    v = values_clamp(value, 0.0, 1.0)
+                    sock.default_value = (v, v, v, 1.0)
+            else:
+                sock.default_value = values_clamp(value, 0.0, 1.0)
 
     specular_tint = property(specular_tint_get, specular_tint_set)
 
@@ -316,9 +340,12 @@ class PrincipledBSDFWrapper(ShaderWrapper):
         if not self.use_nodes or self.node_principled_bsdf is None:
             print("NO NODES!")
             return None
+        sock = self._get_bsdf_input("Specular IOR Level", "Specular")
+        if sock is None:
+            return None
         return ShaderImageTextureWrapper(
             self, self.node_principled_bsdf,
-            self.node_principled_bsdf.inputs["Specular"],
+            sock,
             grid_row_diff=0,
             colorspace_name='Non-Color',
         )
@@ -417,13 +444,16 @@ class PrincipledBSDFWrapper(ShaderWrapper):
     def transmission_get(self):
         if not self.use_nodes or self.node_principled_bsdf is None:
             return 0.0
-        return self.node_principled_bsdf.inputs["Transmission"].default_value
+        sock = self._get_bsdf_input("Transmission Weight", "Transmission")
+        return sock.default_value if sock is not None else 0.0
 
     @_set_check
     def transmission_set(self, value):
         value = values_clamp(value, 0.0, 1.0)
         if self.use_nodes and self.node_principled_bsdf is not None:
-            self.node_principled_bsdf.inputs["Transmission"].default_value = value
+            sock = self._get_bsdf_input("Transmission Weight", "Transmission")
+            if sock is not None:
+                sock.default_value = value
 
     transmission = property(transmission_get, transmission_set)
 
@@ -431,9 +461,12 @@ class PrincipledBSDFWrapper(ShaderWrapper):
     def transmission_texture_get(self):
         if not self.use_nodes or self.node_principled_bsdf is None:
             return None
+        sock = self._get_bsdf_input("Transmission Weight", "Transmission")
+        if sock is None:
+            return None
         return ShaderImageTextureWrapper(
             self, self.node_principled_bsdf,
-            self.node_principled_bsdf.inputs["Transmission"],
+            sock,
             grid_row_diff=-1,
             colorspace_name='Non-Color',
         )
@@ -473,23 +506,30 @@ class PrincipledBSDFWrapper(ShaderWrapper):
     def emission_color_get(self):
         if not self.use_nodes or self.node_principled_bsdf is None:
             return Color((0.0, 0.0, 0.0))
-        return rgba_to_rgb(self.node_principled_bsdf.inputs["Emission"].default_value)
+        sock = self._get_bsdf_input("Emission Color", "Emission")
+        return rgba_to_rgb(sock.default_value) if sock is not None else Color((0.0, 0.0, 0.0))
 
     @_set_check
     def emission_color_set(self, color):
         if self.use_nodes and self.node_principled_bsdf is not None:
+            sock = self._get_bsdf_input("Emission Color", "Emission")
+            if sock is None:
+                return
             color = values_clamp(color, 0.0, 1000000.0)
             color = rgb_to_rgba(color)
-            self.node_principled_bsdf.inputs["Emission"].default_value = color
+            sock.default_value = color
 
     emission_color = property(emission_color_get, emission_color_set)
 
     def emission_color_texture_get(self):
         if not self.use_nodes or self.node_principled_bsdf is None:
             return None
+        sock = self._get_bsdf_input("Emission Color", "Emission")
+        if sock is None:
+            return None
         return ShaderImageTextureWrapper(
             self, self.node_principled_bsdf,
-            self.node_principled_bsdf.inputs["Emission"],
+            sock,
             grid_row_diff=1,
         )
 
@@ -681,7 +721,8 @@ class ShaderImageTextureWrapper():
 
             tree.links.new(node_image.outputs["Alpha" if self.use_alpha else "Color"], self.socket_dst)
             if self.use_alpha:
-                self.owner_shader.material.blend_method = 'BLEND'
+                if hasattr(self.owner_shader.material, "blend_method"):
+                    self.owner_shader.material.blend_method = 'BLEND'
 
             self._node_image = node_image
         return self._node_image
@@ -935,7 +976,9 @@ def generate_solid_material(diffuse, spec=(0, 0, 0), roughness=1):
         mat.alpha = diffuse[3]
 
         mat_blender.use_backface_culling = True
-        mat_blender.blend_method = "HASHED"
-        mat_blender.shadow_method = "HASHED"
+        if hasattr(mat_blender, "blend_method"):
+            mat_blender.blend_method = "HASHED"
+        if hasattr(mat_blender, "shadow_method"):
+            mat_blender.shadow_method = "HASHED"
 
     return mat_blender

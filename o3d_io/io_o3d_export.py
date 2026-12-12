@@ -79,10 +79,14 @@ def export_mesh(filepath, context, blender_obj, mesh, transform_matrix, material
             mesh.calc_loop_triangles()
             if export_custom_normals and mesh.has_custom_normals:
                 # mesh.polygons.foreach_set("use_smooth", [False] * len(mesh.polygons))
-                mesh.use_auto_smooth = True
+                if hasattr(mesh, "use_auto_smooth"):
+                    mesh.use_auto_smooth = True
             else:
-                mesh.free_normals_split()
-            mesh.calc_normals_split()
+                if hasattr(mesh, "free_normals_split"):
+                    mesh.free_normals_split()
+            if hasattr(mesh, "calc_normals_split"):
+                mesh.calc_normals_split()
+            corner_normals = mesh.corner_normals if hasattr(mesh, "corner_normals") else None
             for tri_loop in mesh.loop_triangles:
                 tri = []
                 tris.append(tri)
@@ -90,7 +94,7 @@ def export_mesh(filepath, context, blender_obj, mesh, transform_matrix, material
                 for tri_vert, loop, normal in zip(tri_loop.vertices, tri_loop.loops, tri_loop.split_normals):
                     vert = mesh.vertices[tri_vert]
                     v_co = vert.co[:]
-                    v_nrm = mesh.loops[loop].normal[:]
+                    v_nrm = corner_normals[loop].vector[:] if corner_normals is not None else mesh.loops[loop].normal[:]
                     if uv_layer is not None:
                         v_uv = uv_layer[loop].uv[:2]
                     else:
@@ -255,7 +259,8 @@ def do_export(filepath, context, global_matrix, use_selection, o3d_version, expo
         bm.to_mesh(me)
         bm.free()
 
-        me.calc_normals_split()
+        if hasattr(me, "calc_normals_split"):
+            me.calc_normals_split()
 
         # Export individual model
         if "export_path" in ob:
